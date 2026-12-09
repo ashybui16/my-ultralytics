@@ -117,7 +117,7 @@ def read_onnx_metadata(onnx_path: Path) -> dict:
     return metadata
 
 
-def read_engine_info(engine_path: Path, offset: int) -> dict:
+def read_engine_info(engine_path: Path, offset: int) -> tuple[dict, list[list[int]]]:
     """Inspect serialized TensorRT engine for dynamic flag and min/opt/max batch sizes."""
     try:
         import tensorrt as trt
@@ -137,31 +137,30 @@ def read_engine_info(engine_path: Path, offset: int) -> dict:
 
     any_dynamic = False
     min_batch = opt_batch = max_batch = None
+    output_shapes = []
 
     for i in num:
         if use_tensor_api:
             name = engine.get_tensor_name(i)
-            if engine.get_tensor_mode(name) != trt.TensorIOMode.INPUT:
-                continue
+            is_input = engine.get_tensor_mode(name) == trt.TensorIOMode.INPUT
             shape = [int(d) for d in engine.get_tensor_shape(name)]
-            is_dyn = -1 in shape
-            if shape and min_batch is None:
-                if shape[0] == -1 and getattr(engine, "num_optimization_profiles", 0) > 0:
-                    min_s, opt_s, max_s = engine.get_tensor_profile_shape(name, 0)
-                    min_batch, opt_batch, max_batch = int(min_s[0]), int(opt_s[0]), int(max_s[0])
-                elif shape[0] > 0:
-                    min_batch = opt_batch = max_batch = shape[0]
         else:
-            if not engine.binding_is_input(i):
-                continue
+            is_input = engine.binding_is_input(i)
             shape = [int(d) for d in engine.get_binding_shape(i)]
-            is_dyn = -1 in shape
-            if shape and min_batch is None:
-                if shape[0] == -1 and getattr(engine, "num_optimization_profiles", 0) > 0:
-                    min_s, opt_s, max_s = engine.get_profile_shape(0, i)
-                    min_batch, opt_batch, max_batch = int(min_s[0]), int(opt_s[0]), int(max_s[0])
-                elif shape[0] > 0:
-                    min_batch = opt_batch = max_batch = shape[0]
+
+        if not is_input:
+            output_shapes.append(shape)
+            continue
+
+        is_dyn = -1 in shape
+        if shape and min_batch is None:
+            if shape[0] == -1 and getattr(engine, "num_optimization_profiles", 0) > 0:
+                min_s, opt_s, max_s = (
+                    engine.get_tensor_profile_shape(name, 0) if use_tensor_api else engine.get_profile_shape(0, i)
+                )
+                min_batch, opt_batch, max_batch = int(min_s[0]), int(opt_s[0]), int(max_s[0])
+            elif shape[0] > 0:
+                min_batch = opt_batch = max_batch = shape[0]
         any_dynamic = any_dynamic or is_dyn
 
     info = {"dynamic": any_dynamic}
@@ -169,7 +168,7 @@ def read_engine_info(engine_path: Path, offset: int) -> dict:
         info["min_batch"] = min_batch
         info["opt_batch"] = opt_batch
         info["max_batch"] = max_batch
-    return info
+    return info, output_shapes
 
 
 def engine_header_offset(engine_path: Path) -> tuple[int, dict]:
@@ -199,10 +198,19 @@ if existing:
     print(f"Replacing existing Ultralytics metadata header ({offset} bytes) in {engine_path}")
 
 try:
-    metadata.update(read_engine_info(engine_path, offset))
+    engine_info, output_shapes = read_engine_info(engine_path, offset)
+    metadata.update(engine_info)
 except RuntimeError as e:
     print(f"Error: {e}", file=sys.stderr)
     sys.exit(1)
+
+if metadata.get("args", {}).get("nms") is False and output_shapes:
+    if not any(len(s) == 3 and s[1] == 300 and s[2] == 6 for s in output_shapes):
+        print(
+            f"Warning: args.nms is False but output shape {output_shapes} is not Bx300x6 "
+            "(likely a YOLOv8/YOLO11 model, which should use nms=None). Correcting nms to None."
+        )
+        metadata["args"]["nms"] = None
 
 meta_bytes = json.dumps(metadata).encode("utf-8")
 header_len = len(meta_bytes).to_bytes(4, byteorder="little", signed=True)
