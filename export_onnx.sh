@@ -9,7 +9,7 @@ fi
 MODEL="$1"
 IMGSZ="${2:-640}"
 DYNAMIC="${3:-false}"
-NMS="${4:-false}"
+NMS="${4:-None}"
 
 [[ -f "$MODEL" ]] || { echo "Model not found: $MODEL" >&2; exit 1; }
 command -v yolo >/dev/null || { echo "yolo command not found in PATH" >&2; exit 1; }
