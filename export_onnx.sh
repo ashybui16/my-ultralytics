@@ -1,22 +1,30 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-if [[ $# -lt 1 || $# -gt 3 ]]; then
-    echo "Usage: $0 <model.pt> [imgsz] [batch]"
+if [[ $# -lt 1 || $# -gt 4 ]]; then
+    echo "Usage: $0 <model.pt> [imgsz] [dynamic] [nms]" >&2
     exit 1
 fi
 
 MODEL="$1"
 IMGSZ="${2:-640}"
-BATCH="${3:-1}"
+DYNAMIC="${3:-false}"
+NMS="${4:-false}"
 
-[[ -f "$MODEL" ]] || { echo "Không tìm thấy model: $MODEL" >&2; exit 1; }
+[[ -f "$MODEL" ]] || { echo "Model not found: $MODEL" >&2; exit 1; }
+command -v yolo >/dev/null || { echo "yolo command not found in PATH" >&2; exit 1; }
 
-command -v yolo >/dev/null || { echo "Không tìm thấy lệnh yolo" >&2; exit 1; }
+ARGS=(
+    "model=$MODEL"
+    "format=onnx"
+    "opset=17"
+    "imgsz=$IMGSZ"
+    "dynamic=$DYNAMIC"
+    "nms=$NMS"
+)
 
-yolo export \
-    "model=$MODEL" \
-    format=onnx \
-    opset=17 \
-    "imgsz=$IMGSZ" \
-    "batch=$BATCH"
+if [[ "${DYNAMIC,,}" == "false" || "$DYNAMIC" == "0" ]]; then
+    ARGS+=("batch=1")
+fi
+
+yolo export "${ARGS[@]}"
